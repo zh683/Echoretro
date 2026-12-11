@@ -178,8 +178,8 @@ function searchBox(parent){
   button(s,'检索已发布规则',async()=>{const r=await api('search',{scope:scope.value,q:q.value});hits.replaceChildren();if(!r.items.length)add(hits,el('p','没有符合条件的正式规则。'));for(const x of r.items)add(hits,el('h3',x.trigger_text),el('p',x.action),el('p','验证：'+x.metric),el('p','不适用：'+x.counterexample));});
   add(s,hits);
 }
-async function activity(id){
-  const d=await api('dashboard',{id});active=id;workbench('activities');app.replaceChildren();
+async function activity(id,pages=[],focusFeedback=false){
+  const d=await api('dashboard',{id,feedback_cursor:pages.at(-1)??null,feedback_limit:50});active=id;workbench('activities');app.replaceChildren();
   const hero=add(app,el('section',null,{class:'hero'})).lastChild;
   add(hero,el('span','活动与反馈',{class:'eyebrow'}),el('h1',d.title),badge(d.open?'正在回收':'已停止回收',d.open?'good':'muted'),el('p','方案已冻结'),msg);
   button(hero,'返回活动列表',home,'secondary');
@@ -189,6 +189,13 @@ async function activity(id){
   const cards=add(l,el('div',null,{class:'grid'})).lastChild;
   for(const x of d.links)add(cards,add(el('a',null,{class:'link-card',href:'/fill#t='+encode(x.token),target:'_blank',rel:'noopener noreferrer'}),ico('link'),el('span',x.role==='executor'?'打开执行者问卷':'打开参与者问卷')));
   const notes=add(app,el('section')).lastChild;title(notes,'反馈与节点锚定','原话不会被改写。填写者选择或文字匹配只建议节点，确认后才成为补丁或规则证据。');
+  notes.tabIndex=-1;
+  add(notes,el('p','第 '+(pages.length+1)+' 页 · 本页 '+d.feedback.length+' 条 · 共 '+d.feedback_total+' 条',{class:'hint'}));
+  const pager=add(notes,el('div',null,{class:'row'})).lastChild;
+  if(pages.length)button(pager,'上一页反馈',()=>activity(id,pages.slice(0,-1),true),'secondary');
+  if(d.feedback_next_cursor!==null)button(pager,'下一页反馈',()=>activity(id,[...pages,d.feedback_next_cursor],true),'secondary');
+  const refreshFeedback=async()=>{const y=window.scrollY;await activity(id,pages);window.scrollTo(0,y);};
+  if(focusFeedback)notes.focus();
   if(!d.feedback.length)add(notes,el('p','还没有反馈。',{class:'hint'}));
   for(const b of d.feedback){
     const card=add(notes,el('div',null,{class:'divider'})).lastChild;
@@ -197,22 +204,22 @@ async function activity(id){
     for(const [,question,answers] of b.question_answers||[])add(card,el('p',question),el('p','答：'+answers.join('、'),{class:'hint'}));
     if(b.text.length)add(card,el('blockquote',b.text));
     add(card,el('p',last?'已锚定：'+last.node+' · 第 '+last.rev+' 版':'未锚定 · '+(b.suggested_nodes.join('、')||'没有候选')));
-    if(history.length)add(card,add(el('details'),el('summary','锚定历史'),...history.map(a=>el('p','第 '+a.rev+' 版 · '+a.node+' · '+a.id))));
+    if(history.length){const details=add(card,add(el('details'),el('summary','锚定历史'),...history.map(a=>el('p','第 '+a.rev+' 版 · '+a.node+' · '+a.id)))).lastChild;if(b.anchor_history_truncated)add(details,el('p','此处只显示最近 20 版。',{class:'hint'}));}
     const preferred=last?.node||b.suggested_nodes[0]||'';
     const node=choose(card,'确认对应方案节点',[['','请选择节点'],...d.nodes.map(n=>[n.id,n.id])],preferred);
-    button(card,last?'保存新锚点':'确认锚点',async()=>{await api('anchor',{feedback:b.id,node:node.value,rev:last?.rev||0});await activity(id);tell('锚点已确认，历史已保留。');});
+    button(card,last?'保存新锚点':'确认锚点',async()=>{await api('anchor',{feedback:b.id,node:node.value,rev:last?.rev||0});await refreshFeedback();tell('锚点已确认，历史已保留。');});
     if(last){
       const ready=d.notes.find(x=>x.anchor===last.id);
       if(ready)add(card,el('p','可供 Agent 使用的摘要：'+ready.summary,{class:'hint'}));
       else {
         const kind=choose(card,'证据类别',[['report','反馈陈述'],['record','负责人核过的现场记录']]);
         const note=field(card,'脱敏摘要','textarea','','去掉姓名和联系方式；没有现场记录不要选「现场记录」');
-        button(card,'确认可供 Agent 使用',async()=>{await api('summarize',{anchor:last.id,kind:kind.value,summary:note.value});await activity(id);tell('只会向 Agent 提供这个摘要，不会提供原话。');},'secondary');
+        button(card,'确认可供 Agent 使用',async()=>{await api('summarize',{anchor:last.id,kind:kind.value,summary:note.value});await refreshFeedback();tell('只会向 Agent 提供这个摘要，不会提供原话。');},'secondary');
       }
     }
     if(last&&mode==='editor'){
       const p=field(card,'本场补丁草案','textarea','','拟替换本场执行项的内容，不进入知识库');
-      button(card,'保存局部补丁',async()=>{await api('patch',{anchor:last.id,text:p.value});await activity(id);tell('已保存本场草案。');},'secondary');
+      button(card,'保存局部补丁',async()=>{await api('patch',{anchor:last.id,text:p.value});await refreshFeedback();tell('已保存本场草案。');},'secondary');
     }
   }
   const grid=add(app,el('div',null,{class:'grid'})).lastChild;
@@ -265,27 +272,37 @@ async function plans(){
   title(l,'方案列表');
   if(!result.items.length)add(l,el('p','还没有方案。可在 Plannotator 批准一份方案，或在此手动提交。',{class:'hint empty-row'}));
   else {const list=add(l,el('div',null,{class:'entry-rows'})).lastChild;
-    for(const p of result.items)rowLink(list,p.title,p.title+' · '+planStates[p.state],planStates[p.state],qkind(p.state),()=>planDetail(p.id));}
+    for(const p of result.items){const state=p.note_pending?'Plannotator 附注待确认':planStates[p.state];rowLink(list,p.title,p.title+' · '+state,state,qkind(p.state),()=>planDetail(p.id));}}
 }
 async function planDetail(id){
   const d=await api('plan_overview',{id});
   const stamp={id,digest:d.digest};
   workbench('plans');app.replaceChildren();
   const s=add(app,el('section',null,{class:'hero'})).lastChild;
-  add(s,el('span','方案与问卷 / 审核详情',{class:'eyebrow'}),el('h1',d.title),add(el('div',null,{class:'row'}),badge(planStates[d.state],qkind(d.state)),el('small','方案版本 '+d.digest.slice(0,12))),msg);
+  add(s,el('span','方案与问卷 / 审核详情',{class:'eyebrow'}),el('h1',d.title),add(el('div',null,{class:'row'}),badge(d.note_pending?'Plannotator 附注待确认':planStates[d.state],qkind(d.state)),el('small','方案版本 '+d.digest.slice(0,12))),msg);
   button(s,'返回方案列表',plans,'secondary');
   button(s,'刷新方案',()=>planDetail(id),'secondary');
   if(mode==='reviewer'&&d.state==='draft_ready')button(s,'前往问卷审批',async()=>{
     const panel=document.getElementById('questionnaire-review');panel?.scrollIntoView({block:'start'});panel?.focus({preventScroll:true});
   });
-  if(d.plannotator)add(s,add(el('div',null,{class:'status-box'}),badge('Plannotator','good'),el('p','已在 Plannotator 批准，无需重复审批方案。',{class:'hint'})));
+  if(d.plannotator)add(s,add(el('div',null,{class:'status-box'}),badge('Plannotator','good'),el('p',d.note_pending?'已在 Plannotator 批准；起草前须确认附注约束。':'已在 Plannotator 批准，无需重复审批方案。',{class:'hint'})));
   if(d.activity)button(s,'打开正式问卷与反馈',()=>activity(d.activity));
   const src=add(app,add(el('details'),el('summary','查看批准版本原文'),el('blockquote',d.source))).lastChild;
-  if(d.state==='awaiting_plan_review'){
+  if(d.note_pending){
+    const note=add(app,el('section')).lastChild;
+    title(note,'确认 Plannotator 批准附注','请回 Plannotator 查看附注，只填写允许提供给起草 Agent 的脱敏约束，不要粘贴附注原文。确认前不会启动起草。');
+    if(mode==='reviewer'){
+      const summary=field(note,'脱敏约束摘要','textarea');
+      const decide=async(no_constraints)=>{await api('confirm_plannotator_notes',{...stamp,summary:no_constraints?'':summary.value,no_constraints});await planDetail(id);tell('附注已确认，等待 Agent 起草。');};
+      button(note,'确认约束并起草',()=>decide(false));
+      button(note,'明确无额外约束',async()=>{if(window.confirm('请确认已查看 Plannotator 原始附注，且没有需要转交的额外约束。'))await decide(true);},'secondary');
+    }
+  }else if(d.state==='awaiting_plan_review'){
     src.open=true;
     if(mode==='reviewer')button(s,'批准方案，交给 Agent',async()=>{await api('approve_plan',stamp);await planDetail(id);tell('方案已批准，等待已配置的 Agent 取走任务。');});
   }
   if(d.state==='queued')add(s,el('p','本地 Agent worker 开启后会领取这份已审批方案。没有配置模型时，任务会留在这里，不会自动发问卷。',{class:'hint'}));
+  if(d.state==='queued'&&d.agent_retry)add(s,el('p','起草失败 '+d.agent_retry.attempts+' 次；下次可重试：'+new Date(d.agent_retry.retry_at*1000).toLocaleString('zh-CN'),{class:'hint'}));
   if(d.feedback)add(s,el('p','上次退回意见：'+d.feedback,{class:'hint'}));
   if(d.draft){
     const body=add(app,el('section')).lastChild;title(body,'问题、原文与核对证据','原文和证据要求只在审核台显示；填写者不会看到内部记录说明。');

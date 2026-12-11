@@ -67,7 +67,7 @@ class PlannotatorWatch:
             return None
         # Same plan + version means same task, even across index replay and overlapping scanners.
         key=sha256(json.dumps([self.key,project,slug,version],ensure_ascii=False).encode()).hexdigest()
-        return key,project,slug,version,name
+        return key,project,slug,version,name,('pending_note' if raw['decision']=='approved-with-notes' else 'pending')
     def _scan(self,project,f):
         # Cursor is advanced in the same transaction that records pending approvals.
         with open_plain(f) as src, closing(self.s.db()) as d,d:
@@ -94,7 +94,10 @@ class PlannotatorWatch:
                     break
                 pos=src.tell()
                 good=self._clean_record(line,since,project)
-                if good:d.execute("INSERT OR IGNORE INTO bridge_pending(root,event_id,project,slug,version,target,state) VALUES(?,?,?,?,?,?,'pending')",(self.key,*good))
+                if good:
+                    d.execute("INSERT OR IGNORE INTO bridge_pending(root,event_id,project,slug,version,target,state) VALUES(?,?,?,?,?,?,?)",(self.key,*good))
+                    if good[-1]=='pending_note':
+                        d.execute("UPDATE bridge_pending SET state='pending_note' WHERE root=? AND event_id=? AND state='pending'",(self.key,good[0]))
             src.seek(max(0,pos-64));trail=src.read(min(64,pos))
             d.execute('INSERT INTO bridge_cursor VALUES(?,?,?,?,?) ON CONFLICT(root,project) DO UPDATE SET file_id=excluded.file_id,offset=excluded.offset,trail=excluded.trail',(self.key,project,fid,pos,trail))
     def _source(self,x):
@@ -115,23 +118,25 @@ class PlannotatorWatch:
             try:self._scan(project,f)
             except (ValueError,OSError):continue
         with closing(self.s.db()) as d:
-            work=d.execute("SELECT * FROM bridge_pending WHERE root=? AND state='pending' ORDER BY last_try,rowid LIMIT 50",(self.key,)).fetchall()
+            work=d.execute("SELECT * FROM bridge_pending WHERE root=? AND state IN ('pending','pending_note') ORDER BY last_try,rowid LIMIT 50",(self.key,)).fetchall()
         for x in work:
             state='sent';issue=None
             try:
                 source,digest,title=self._source(x)
-                self.s.act('ingest_plannotator','bridge',schema='plannotator.approved.v1',decision='approved',
+                # Only forward the decision flag. Never transfer the archive's raw note.
+                decision='approved-with-notes' if x['state']=='pending_note' else 'approved'
+                self.s.act('ingest_plannotator','bridge',schema='plannotator.approved.v1',decision=decision,
                            event_id=x['event_id'],title=title,source=source,digest=digest)
             except FileNotFoundError:
-                state='pending';issue='批准版本文件暂缺，稍后重试'
+                state=x['state'];issue='批准版本文件暂缺，稍后重试'
             except PermissionError:
-                state='pending';issue='版本文件暂不可读，稍后重试'
+                state=x['state'];issue='版本文件暂不可读，稍后重试'
             except (ValueError,UnicodeError):
                 state='blocked';issue='版本路径或内容不符合要求，未读取替代版本'
             except OSError:
-                state='pending';issue='本地输入暂不可用，稍后重试'
+                state=x['state'];issue='本地输入暂不可用，稍后重试'
             with closing(self.s.db()) as d,d:
-                d.execute("UPDATE bridge_pending SET state=?,last_issue=?,last_try=? WHERE root=? AND event_id=? AND state='pending'",(state,issue,time.time(),self.key,x['event_id']))
+                d.execute("UPDATE bridge_pending SET state=?,last_issue=?,last_try=? WHERE root=? AND event_id=? AND state=?",(state,issue,time.time(),self.key,x['event_id'],x['state']))
     def loop(self):
         import sqlite3
         while True:

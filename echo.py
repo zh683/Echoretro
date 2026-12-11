@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS node(activity TEXT NOT NULL, version TEXT NOT NULL, i
 CREATE TABLE IF NOT EXISTS invitation(token TEXT PRIMARY KEY, activity TEXT NOT NULL REFERENCES activity(id), role TEXT NOT NULL CHECK(role IN ('participant','executor')), UNIQUE(activity,role));
 CREATE TABLE IF NOT EXISTS form_spec(token TEXT PRIMARY KEY REFERENCES invitation(token), activity TEXT NOT NULL, version TEXT NOT NULL, node TEXT NOT NULL, survey_version TEXT NOT NULL, questions TEXT NOT NULL, FOREIGN KEY(activity,version,node) REFERENCES node(activity,version,id));
 CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY, activity TEXT NOT NULL, version TEXT NOT NULL, role TEXT NOT NULL, node TEXT, text TEXT NOT NULL, created INTEGER NOT NULL, FOREIGN KEY(activity,version) REFERENCES activity(id,version), FOREIGN KEY(activity,version,node) REFERENCES node(activity,version,id), UNIQUE(id,activity,version));
+CREATE INDEX IF NOT EXISTS feedback_by_activity ON feedback(activity);
 CREATE TABLE IF NOT EXISTS anchor(id TEXT PRIMARY KEY, feedback TEXT NOT NULL, activity TEXT NOT NULL, version TEXT NOT NULL, node TEXT NOT NULL, rev INTEGER NOT NULL, actor TEXT NOT NULL, UNIQUE(feedback,rev), UNIQUE(id,activity,version,node), FOREIGN KEY(feedback,activity,version) REFERENCES feedback(id,activity,version), FOREIGN KEY(activity,version,node) REFERENCES node(activity,version,id));
+CREATE INDEX IF NOT EXISTS anchor_by_activity ON anchor(activity);
 CREATE TABLE IF NOT EXISTS evidence_note(anchor TEXT PRIMARY KEY REFERENCES anchor(id), summary TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('report','record')), actor TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS patch(id TEXT PRIMARY KEY, activity TEXT NOT NULL, version TEXT NOT NULL, node TEXT NOT NULL, anchor TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('draft','applied','invalidated')), FOREIGN KEY(anchor,activity,version,node) REFERENCES anchor(id,activity,version,node));
 CREATE UNIQUE INDEX IF NOT EXISTS patch_one_current ON patch(activity,version,node) WHERE state='applied';
@@ -72,6 +74,22 @@ def normalized_choices(questions, answers):
     if choices: rows.append((q2['id'],q2['text'],[m2[x] for x in sorted(choices)]))
     return rows,note
 
+
+def page_args(f,prefix=''):
+    cursor=f.get(prefix+'cursor')
+    limit=f.get(prefix+'limit',250)
+    if cursor is not None and (type(cursor) is not int or not 1<=cursor<=2**63-1):
+        raise Reject('分页游标无效')
+    if type(limit) is not int or not 1<=limit<=250:
+        raise Reject('每页须为 1–250 条')
+    return cursor,limit
+
+def finish_page(rows,limit):
+    more=len(rows)>limit
+    rows=rows[:limit]
+    token=rows[-1]['_cursor'] if more else None
+    for row in rows:row.pop('_cursor')
+    return rows,token
 
 class Service:
     def __init__(self,path):
@@ -196,8 +214,13 @@ class Service:
             apply('INSERT INTO evidence_note VALUES(?,?,?,?)',(id,clean(f['summary'],1000),f['kind'],actor))
         elif op=='evidence_snapshot':
             a=self.one(d,'SELECT id,title,version FROM activity WHERE id=?',id)
-            items=self.all(d,'SELECT a.id AS anchor,a.node,a.rev,e.summary,e.kind FROM evidence_note e JOIN anchor a ON a.id=e.anchor WHERE a.activity=? AND a.rev=(SELECT MAX(x.rev) FROM anchor x WHERE x.feedback=a.feedback) ORDER BY a.rowid LIMIT 250',id)
-            return dict(activity=dict(a),items=items)
+            cursor,limit=page_args(f)
+            base=' FROM anchor a JOIN evidence_note e ON a.id=e.anchor WHERE a.activity=? AND a.rev=(SELECT MAX(x.rev) FROM anchor x WHERE x.feedback=a.feedback)'
+            total=apply('SELECT COUNT(*)'+base,(id,)).fetchone()[0]
+            tail,params=(' AND a.rowid>?',(id,cursor)) if cursor is not None else ('',(id,))
+            rows=self.all(d,'SELECT a.rowid AS _cursor,a.id AS anchor,a.node,a.rev,e.summary,e.kind'+base+tail+' ORDER BY a.rowid LIMIT ?',*params,limit+1)
+            items,next_cursor=finish_page(rows,limit)
+            return dict(activity=dict(a),items=items,total=total,next_cursor=next_cursor)
         elif op=='patch':
             a=self.current(d,f['anchor']); id=key()
             apply("INSERT INTO patch VALUES(?,?,?,?,?,?,'draft')",(id,a['activity'],a['version'],a['node'],a['id'],clean(f['text'])))
@@ -231,14 +254,21 @@ class Service:
             a=dict(self.one(d,'SELECT * FROM activity WHERE id=?',id))
             a['links']=self.all(d,'SELECT i.role,i.token,s.node AS focus,s.survey_version FROM invitation i JOIN form_spec s ON s.token=i.token WHERE i.activity=?',id)
             a['nodes']=self.all(d,'SELECT n.id,n.text,p.text AS local_overlay FROM node n LEFT JOIN patch p ON p.activity=n.activity AND p.version=n.version AND p.node=n.id AND p.state=\'applied\' WHERE n.activity=? ORDER BY n.rowid',id)
-            a['feedback']=self.all(d,'SELECT * FROM feedback WHERE activity=? ORDER BY rowid DESC LIMIT 250',id)
-            a['anchors']=self.all(d,'SELECT * FROM anchor WHERE activity=? ORDER BY rowid DESC LIMIT 500',id)
+            cursor,limit=page_args(f,'feedback_')
+            a['feedback_total']=apply('SELECT COUNT(*) FROM feedback WHERE activity=?',(id,)).fetchone()[0]
+            tail,params=(' AND rowid<?',(id,cursor)) if cursor is not None else ('',(id,))
+            rows=self.all(d,'SELECT rowid AS _cursor,* FROM feedback WHERE activity=?'+tail+' ORDER BY rowid DESC LIMIT ?',*params,limit+1)
+            a['feedback'],a['feedback_next_cursor']=finish_page(rows,limit)
+            a['anchors']=[];a['notes']=[]
             a['patches']=self.all(d,'SELECT * FROM patch WHERE activity=? ORDER BY rowid DESC LIMIT 250',id)
             a['rules']=self.all(d,'SELECT r.*,(SELECT COUNT(DISTINCT a.activity) FROM rule_evidence e JOIN anchor a ON a.id=e.anchor WHERE e.rule=r.id) AS evidence_activities FROM rule r ORDER BY r.rowid DESC LIMIT 250')
             for r in a['rules']:
                 r['sources']=self.all(d,'SELECT a.id AS anchor,a.activity,a.node,t.title,a.rev,(a.rev=(SELECT MAX(x.rev) FROM anchor x WHERE x.feedback=a.feedback)) AS current FROM rule_evidence e JOIN anchor a ON a.id=e.anchor JOIN activity t ON t.id=a.activity WHERE e.rule=?',r['id'])
-            a['notes']=self.all(d,'SELECT e.* FROM evidence_note e JOIN anchor a ON a.id=e.anchor WHERE a.activity=?',id)
             for b in a['feedback']:
+                anchors=self.all(d,'SELECT * FROM anchor WHERE feedback=? ORDER BY rev DESC LIMIT 21',b['id'])
+                b['anchor_history_truncated']=len(anchors)>20
+                a['anchors'].extend(anchors[:20])
+                if anchors:a['notes'].extend(self.all(d,'SELECT * FROM evidence_note WHERE anchor=?',anchors[0]['id']))
                 resp=apply('SELECT survey_version, question_answers FROM survey_response WHERE feedback=?',(b['id'],)).fetchone()
                 b['question_version']=resp['survey_version'] if resp else None
                 b['question_answers']=json.loads(resp['question_answers']) if resp else []

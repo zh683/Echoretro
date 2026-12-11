@@ -31,7 +31,7 @@ class Bridge(unittest.TestCase):
         w.tick();self.assertEqual(self.jobs(),[])
     def test_exact_bytes_and_duplicate_and_new_version(self):
         w=PlannotatorWatch(self.s,self.root)
-        a,p=self.record(1,'approved-with-notes');src=self.fake_file(p)
+        a,p=self.record(1,'approved');src=self.fake_file(p)
         b,q=self.record(2);two=self.fake_file(q,'# 会员夜\n第二版，而不是第一版。')
         self.append(a,a,b);w.tick();w.tick()
         self.assertEqual([x['source'] for x in self.jobs()],[src,two])
@@ -69,3 +69,25 @@ class Bridge(unittest.TestCase):
         with self.assertRaises(Reject):self.s.act('ingest_plannotator','bridge',**{**args,'digest':'0'*64})
         new='变更过的内容'
         with self.assertRaises(Reject):self.s.act('ingest_plannotator','bridge',**{**args,'source':new,'digest':hashlib.sha256(new.encode()).hexdigest()})
+    def test_attached_approval_waits_and_releases_only_reviewed_summary(self):
+        w=PlannotatorWatch(self.s,self.root)
+        raw='测试附注原文不应被传给起草进程'
+        row,p=self.record(1,'approved-with-notes',notes=raw,feedback=raw)
+        self.append(row);w.tick()
+        self.assertEqual(self.jobs(),[])
+        self.fake_file(p);PlannotatorWatch(self.s,self.root).tick()
+        plan=self.s.act('plan_overview','reviewer')['items'][0]
+        stamp={k:plan[k] for k in ('id','digest')}
+        self.assertTrue(plan['note_pending'])
+        self.assertEqual(self.jobs(),[])
+        with self.assertRaises(Reject):self.s.act('confirm_plannotator_notes','editor',**stamp,summary='仅上午',no_constraints=False)
+        with self.assertRaises(Reject):self.s.act('approve_plan','reviewer',**stamp)
+        with self.assertRaises(Reject):self.s.act('confirm_plannotator_notes','reviewer',**stamp,summary='',no_constraints=False)
+        confirmed='仅为上午场起草'
+        self.s.act('confirm_plannotator_notes','reviewer',**stamp,summary=confirmed,no_constraints=False)
+        job=self.jobs()[0]
+        self.assertEqual(job['approval_constraints'],confirmed)
+        self.assertNotIn(raw,str(job))
+        self.assertNotIn(raw.encode(),(self.root/'echo.sqlite3').read_bytes())
+        self.assertFalse(self.s.act('plan_overview','reviewer',id=plan['id'])['note_pending'])
+        w.tick();self.assertEqual(len(self.jobs()),1)

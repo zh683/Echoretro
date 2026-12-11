@@ -1,0 +1,65 @@
+name: EchoRetro native Windows acceptance
+on:
+  push:
+    branches: ['fix/approval-queue-feedback']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: echo-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-windows:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Python tests on Windows
+        run: python -m unittest -v
+      - name: Download and check native Plannotator and CPU model runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Verified($uri,$path,$sha) {
+            & curl.exe --fail --location --silent --show-error --retry 3 --max-time 500 $uri -o $path
+            if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+            if ((Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw "SHA-256 mismatch" }
+          }
+          $dest = Join-Path $env:RUNNER_TEMP 'echo-acceptance'
+          New-Item -ItemType Directory $dest | Out-Null
+          $plan = Join-Path $dest 'plannotator.exe'
+          Get-Verified 'https://github.com/backnotprop/plannotator/releases/download/v0.29.28/plannotator-win32-x64.exe' $plan '23e1ad27a76f0c853e7d48d18ee9dea99c0016c571a774d617e59a86b411d3ab'
+          "PLANNOTATOR_TEST_EXE=$plan" >> $env:GITHUB_ENV
+          $zip = Join-Path $dest 'llama.zip'
+          Get-Verified 'https://github.com/ggml-org/llama.cpp/releases/download/b8100/llama-b8100-bin-win-cpu-x64.zip' $zip '5e341b8f855e62ca740b397ed162ccf4e4e1f3a6126415d65a6bc68dc39afc73'
+          Expand-Archive $zip -DestinationPath (Join-Path $dest 'llama')
+          $server = Get-ChildItem (Join-Path $dest 'llama') -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
+          if (!$server) { throw "Missing llama-server.exe" }
+          "ECHO_LLAMA=$($server.FullName)" >> $env:GITHUB_ENV
+          $model = Join-Path $dest 'model.gguf'
+          Get-Verified 'https://registry.ollama.com/v2/library/qwen2.5/blobs/sha256:5ee4f07cdb9beadbbb293e85803c569b01bd37ed059d2715faa7bb405f31caa6' $model '5ee4f07cdb9beadbbb293e85803c569b01bd37ed059d2715faa7bb405f31caa6'
+          "ECHO_GGUF=$model" >> $env:GITHUB_ENV
+      - name: Actual Windows approval archive and live model round trip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsForServer=@('--model',('"' + $env:ECHO_GGUF + '"'),'--host','127.0.0.1','--port','18991','--threads','4','--ctx-size','4096','--parallel','1','--n-gpu-layers','0')
+          $p = Start-Process $env:ECHO_LLAMA -ArgumentList $argsForServer -PassThru -RedirectStandardError "$env:RUNNER_TEMP\echo-model-stderr.txt"
+          try {
+            $ok=$false
+            foreach ($i in 1..90) {
+              if ($p.HasExited) { Get-Content "$env:RUNNER_TEMP\echo-model-stderr.txt" -Tail 30; throw 'Actual model exited' }
+              try {
+                if ((Invoke-RestMethod 'http://127.0.0.1:18991/health' -TimeoutSec 3).status -eq 'ok') { $ok=$true; break }
+              } catch {}
+              Start-Sleep -Seconds 2
+            }
+            if (!$ok) { throw 'Actual model not ready' }
+            python checks/live_acceptance.py
+            if ($LASTEXITCODE -ne 0) { throw 'Windows acceptance failed' }
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }

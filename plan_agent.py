@@ -1,11 +1,14 @@
 """Approved-plan inbox and generated survey validation. No outbound calls."""
-import hashlib, json, re
+import hashlib, json, re, time
 
 DDL = """
 CREATE TABLE IF NOT EXISTS approved_plan_inbox(
  id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL, digest TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('awaiting_plan_review','queued','draft_ready','published')),
  activity TEXT REFERENCES activity(id), feedback TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS agent_retry(
+ plan TEXT NOT NULL REFERENCES approved_plan_inbox(id), generation INTEGER NOT NULL,
+ attempts INTEGER NOT NULL, retry_at INTEGER NOT NULL, PRIMARY KEY(plan,generation));
 CREATE TABLE IF NOT EXISTS generated_draft(
  id TEXT PRIMARY KEY, plan TEXT NOT NULL REFERENCES approved_plan_inbox(id),
  payload TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('ready','returned','published')));
@@ -18,7 +21,8 @@ BEGIN SELECT RAISE(ABORT,'draft immutable'); END;
 
 ROLES={
  'import_plan':('editor',), 'plan_overview':('editor','reviewer'),
- 'approve_plan':('reviewer',), 'agent_jobs':('agent',),
+ 'approve_plan':('reviewer',), 'confirm_plannotator_notes':('reviewer',), 'agent_jobs':('agent',),
+ 'report_agent_failure':('agent',),
  'submit_survey_draft':('agent',), 'return_survey':('reviewer',),
  'publish_survey':('reviewer',),
 }
@@ -128,25 +132,62 @@ def run(s,d,op,actor,f,key,clean,Reject):
         apply("INSERT INTO approved_plan_inbox(id,title,source,digest,state) VALUES(?,?,?,?,'awaiting_plan_review')",(id,title,source,digest))
         s.audit(d,actor,op,id);return dict(id=id,digest=digest,state='awaiting_plan_review')
     if op=='agent_jobs':
-        return dict(items=s.all(d,"SELECT id,title,source,digest,feedback,generation FROM approved_plan_inbox WHERE state='queued' ORDER BY rowid LIMIT 10"))
+        demo=f.get('demo_digest')
+        if demo is not None and (not isinstance(demo,str) or not re.fullmatch('[a-f0-9]{64}',demo)):
+            raise Reject('演示方案指纹不正确')
+        return dict(items=s.all(d,"""SELECT i.id,i.title,i.source,i.digest,i.feedback,i.generation,
+            COALESCE(n.summary,'') AS approval_constraints
+            FROM approved_plan_inbox i
+            LEFT JOIN plannotator_note_check n ON n.plan=i.id
+            LEFT JOIN agent_retry r ON r.plan=i.id AND r.generation=i.generation
+            WHERE i.state='queued' AND (r.retry_at IS NULL OR r.retry_at<=?)
+            AND (? IS NULL OR (i.digest=? AND i.feedback='' AND COALESCE(n.summary,'')=''))
+            ORDER BY COALESCE(r.attempts,0),i.rowid LIMIT 10""",int(time.time()),demo,demo))
     if op=='plan_overview':
         if not id:
-            return dict(items=s.all(d,'SELECT i.id,i.title,i.digest,i.state,i.activity,(a.plan IS NOT NULL) AS plannotator FROM approved_plan_inbox i LEFT JOIN plannotator_approval a ON a.plan=i.id ORDER BY i.rowid DESC LIMIT 100'))
-        plan=dict(s.one(d,'SELECT i.*,(a.plan IS NOT NULL) AS plannotator FROM approved_plan_inbox i LEFT JOIN plannotator_approval a ON a.plan=i.id WHERE i.id=?',id))
+            return dict(items=s.all(d,'SELECT i.id,i.title,i.digest,i.state,i.activity,(a.plan IS NOT NULL) AS plannotator, EXISTS(SELECT 1 FROM plannotator_note_check n WHERE n.plan=i.id AND n.summary IS NULL) AS note_pending FROM approved_plan_inbox i LEFT JOIN plannotator_approval a ON a.plan=i.id ORDER BY i.rowid DESC LIMIT 100'))
+        plan=dict(s.one(d,'SELECT i.*,(a.plan IS NOT NULL) AS plannotator, EXISTS(SELECT 1 FROM plannotator_note_check n WHERE n.plan=i.id AND n.summary IS NULL) AS note_pending FROM approved_plan_inbox i LEFT JOIN plannotator_approval a ON a.plan=i.id WHERE i.id=?',id))
+        retry=apply('SELECT attempts,retry_at FROM agent_retry WHERE plan=? AND generation=?',(id,plan['generation'])).fetchone()
+        if retry:plan['agent_retry']=dict(retry)
         r=apply("SELECT id,payload,status FROM generated_draft WHERE plan=? ORDER BY rowid DESC LIMIT 1",(id,)).fetchone()
         if r:plan['draft']=dict(id=r['id'],status=r['status'],**json.loads(r['payload']))
         return plan
     row=s.one(d,'SELECT * FROM approved_plan_inbox WHERE id=?',id)
     if f.get('digest')!=row['digest']:raise Reject('方案版本不吻合，请重新读取')
     if op=='approve_plan':
+        if apply('SELECT 1 FROM plannotator_note_check WHERE plan=?',(id,)).fetchone():
+            raise Reject('Plannotator 附注待单独确认')
         if row['state']!='awaiting_plan_review':raise Reject('方案已审批或已进入下一步')
         apply("UPDATE approved_plan_inbox SET state='queued' WHERE id=?",(id,))
+    elif op=='confirm_plannotator_notes':
+        note=apply('SELECT summary FROM plannotator_note_check WHERE plan=?',(id,)).fetchone()
+        if note is None or note['summary'] is not None or row['state']!='awaiting_plan_review':
+            raise Reject('当前方案没有待确认的 Plannotator 附注')
+        no_constraints=f.get('no_constraints')
+        summary=f.get('summary','')
+        if type(no_constraints) is not bool or not isinstance(summary,str) or (no_constraints and summary.strip()):
+            raise Reject('请填写脱敏约束，或明确确认没有额外约束')
+        value='' if no_constraints else clean(summary,1000)
+        apply('UPDATE plannotator_note_check SET summary=? WHERE plan=?',(value,id))
+        apply("UPDATE approved_plan_inbox SET state='queued' WHERE id=?",(id,))
+    elif op=='report_agent_failure':
+        generation=f.get('generation')
+        if row['state']!='queued' or type(generation) is not int or generation!=row['generation']:
+            return dict(recorded=False)
+        old=apply('SELECT attempts,retry_at FROM agent_retry WHERE plan=? AND generation=?',(id,generation)).fetchone()
+        now=int(time.time())
+        if old and old['retry_at']>now:return dict(recorded=False)
+        attempts=min(32,(old['attempts'] if old else 0)+1)
+        retry_at=now+min(900,15*2**min(6,attempts-1))
+        apply('INSERT INTO agent_retry VALUES(?,?,?,?) ON CONFLICT(plan,generation) DO UPDATE SET attempts=excluded.attempts,retry_at=excluded.retry_at',(id,generation,attempts,retry_at))
+        return dict(recorded=True,attempts=attempts,retry_at=retry_at)
     elif op=='submit_survey_draft':
         if row['state']!='queued':raise Reject('仅可为已审批、待起草的方案提交问卷')
         if type(f.get('generation')) is not int or f['generation']!=row['generation']:raise Reject('起草任务已更新，旧 Agent 结果不能覆盖新草案')
         draft=schema(f['draft'],row['source'],clean,Reject); did=key()
         apply("INSERT INTO generated_draft VALUES(?,?,?,'ready')",(did,id,encode(draft)))
         apply("UPDATE approved_plan_inbox SET state='draft_ready' WHERE id=?",(id,))
+        apply('DELETE FROM agent_retry WHERE plan=? AND generation=?',(id,row['generation']))
         s.audit(d,actor,op,id);return dict(id=id,draft_id=did,state='draft_ready')
     elif op in ('return_survey','publish_survey'):
         if row['state']!='draft_ready':raise Reject('必须先收到一版待审问卷')
