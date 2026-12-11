@@ -45,12 +45,12 @@ function workbench(current='login') {
   if(!rail.hidden){
     const nav=el('nav',null,{'aria-label':'工作台导航',class:'nav-items'});
     add(rail,el('span','工作区',{class:'rail-label'}),nav);
-    for(const [id,t,icon,run] of [['plans','方案与问卷','file',plans],['activities','活动与反馈','inbox',home],['kb','知识库','book',knowledge]]){
+    for(const [id,t,icon,run] of [['plans','方案与问卷','file',plans],['runs','场次执行','grid',()=>runs()],['activities','活动与反馈','inbox',home],['kb','知识库','book',knowledge]]){
       button(nav,t,run,'rail-btn');
       const b=nav.lastChild;b.prepend(ico(icon));
       if(current===id)b.setAttribute('aria-current','page');
     }
-    add(rail,add(el('div',null,{class:'rail-bottom'}),el('div','本地工作台 · 0.4.1'),el('span','回声复盘')));
+    add(rail,add(el('div',null,{class:'rail-bottom'}),el('div','本地工作台 · 0.7'),el('span','回声复盘')));
   }
 }
 function rowLink(parent,name,label,meta,kind,run,icon='file'){
@@ -63,7 +63,7 @@ async function knowledge(){
   workbench('kb');app.replaceChildren();
   const hero=add(app,el('section',null,{class:'hero'})).lastChild;
   add(hero,el('span','经验沉淀',{class:'eyebrow'}),el('h1','知识库'),el('p','仅显示已经审核并发布、仍可复用的经验规则。'),msg);
-  searchBox(app);
+  await governedKnowledge(app);
 }
 
 
@@ -282,6 +282,7 @@ async function planDetail(id){
   add(s,el('span','方案与问卷 / 审核详情',{class:'eyebrow'}),el('h1',d.title),add(el('div',null,{class:'row'}),badge(d.note_pending?'Plannotator 附注待确认':planStates[d.state],qkind(d.state)),el('small','方案版本 '+d.digest.slice(0,12))),msg);
   button(s,'返回方案列表',plans,'secondary');
   button(s,'刷新方案',()=>planDetail(id),'secondary');
+  if(mode==='editor'&&d.state!=='awaiting_plan_review')button(s,'以此获批版本准备场次',()=>runs(d.id),'secondary');
   if(mode==='reviewer'&&d.state==='draft_ready')button(s,'前往问卷审批',async()=>{
     const panel=document.getElementById('questionnaire-review');panel?.scrollIntoView({block:'start'});panel?.focus({preventScroll:true});
   });
@@ -329,6 +330,7 @@ async function planDetail(id){
       button(review,'批准问卷并生成链接',async()=>{await api('publish_survey',{...stamp,draft_id:d.draft.id});await planDetail(id);tell('问卷已发布到本地，链接可从这里打开。');});
     }
   }
+  await showPlanKnowledge(app,d);
 }
 
 

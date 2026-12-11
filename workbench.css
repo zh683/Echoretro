@@ -92,3 +92,4 @@ body.workbench[data-theme="light"]{
 @media(max-width:820px){.workbench .nav-items{display:flex;gap:4px;width:100%;min-width:0}}
 .workbench #questionnaire-review{scroll-margin-top:76px}
 @media(max-width:820px){.workbench #questionnaire-review{scroll-margin-top:145px}}
+.workbench pre { overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }

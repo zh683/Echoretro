@@ -1,0 +1,25 @@
+name: EchoRetro closed-loop Windows pilot
+on:
+  push:
+    branches: ['pilot/closed-loop-0.7']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Run all core, authorization and workflow tests
+        run: python -m unittest -v
+      - name: Install acceptance-only dependencies
+        shell: pwsh
+        run: |
+          python -m pip install "playwright==1.62.0" "mcp==1.29.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+      - name: Start real browser, loopback guest service and MCP client in Windows
+        run: python checks/roadmap_acceptance.py

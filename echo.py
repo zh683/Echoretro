@@ -1,5 +1,6 @@
 import plannotator_events, plannotator_watch
 import plan_agent
+import run_service,run_survey,run_metrics,knowledge,pilot_access,pilot_staff
 import argparse, hmac, json, os, secrets, sqlite3, time
 from contextlib import closing
 from pathlib import Path
@@ -95,7 +96,7 @@ class Service:
     def __init__(self,path):
         self.path=str(path)
         with closing(self.db()) as db:
-            db.executescript(DDL+plan_agent.DDL+plannotator_events.DDL+plannotator_watch.DDL)
+            db.executescript(DDL+plan_agent.DDL+plannotator_events.DDL+plannotator_watch.DDL+run_service.DDL+run_survey.DDL+run_metrics.DDL+knowledge.DDL+pilot_access.SCHEMA+pilot_staff.DDL)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 for row in db.execute('SELECT i.token,i.role,a.id,a.version FROM invitation i JOIN activity a ON a.id=i.activity LEFT JOIN form_spec f ON f.token=i.token WHERE f.token IS NULL').fetchall():
@@ -138,10 +139,14 @@ class Service:
             'review_rule':('reviewer',),'reject_rule':('reviewer',),'publish_rule':('reviewer',),
             'withdraw_rule':('reviewer',),'search':('editor','reviewer','agent')}
         roles.update(plan_agent.ROLES)
+        roles.update(run_service.ROLES)
+        roles.update(run_survey.ROLES)
+        roles.update(run_metrics.ROLES)
+        roles.update(knowledge.ROLES)
         roles.update(ingest_plannotator=('bridge',),bridge_status=('editor','reviewer'))
         if actor not in roles.get(op,()): raise Reject('此角色无权执行该操作')
         with closing(self.db()) as d, d:
-            d.execute('BEGIN IMMEDIATE' if op not in ('search','form','dashboard','evidence_snapshot') and op not in plan_agent.READ_OPS else 'BEGIN')
+            d.execute('BEGIN IMMEDIATE' if op not in ('search','form','dashboard','evidence_snapshot') and op not in (plan_agent.READ_OPS|run_service.READ_OPS|run_survey.READ_OPS|run_metrics.READ_OPS|knowledge.READ_OPS) else 'BEGIN')
             try: return self.run(d,op,actor,f)
             except sqlite3.IntegrityError as ex: raise Reject('操作冲突：重复、失配或已发生变更') from ex
             except (KeyError,TypeError,OverflowError) as ex: raise Reject('参数缺失或格式不正确') from ex
@@ -151,6 +156,10 @@ class Service:
         if op=='bridge_status':
             return dict(active=bool(getattr(self,'watch',None)),counts=self.all(d,'SELECT state,COUNT(*) AS count FROM bridge_pending GROUP BY state'))
         if op in plan_agent.ROLES:return plan_agent.run(self,d,op,actor,f,key,clean,Reject)
+        if op in run_service.ROLES:return run_service.run(self,d,op,actor,f,key,clean,Reject)
+        if op in run_survey.ROLES:return run_survey.run(self,d,op,actor,f,key,clean,Reject)
+        if op in run_metrics.ROLES:return run_metrics.run(self,d,op,actor,f,key,clean,Reject)
+        if op in knowledge.ROLES:return knowledge.run(self,d,op,actor,f,key,clean,Reject)
         id=f.get('id')
         if op=='activity':
             title=clean(f['title'],140); ns=f['nodes']
@@ -320,7 +329,7 @@ class Service:
 ROOT=Path(__file__).resolve().parent
 def serve(service, port, keys):
     class Handler(BaseHTTPRequestHandler):
-        server_version='EchoLocal/0.4.1'
+        server_version='EchoLocal/0.7'
         def log_message(self,*args): pass  # do not log invite URLs
         def output(self, status, payload, mime='application/json; charset=utf-8'):
             if not isinstance(payload,bytes): payload=json.dumps(payload,ensure_ascii=False).encode()
@@ -342,7 +351,7 @@ def serve(service, port, keys):
             path=urlsplit(self.path).path
             if path in ('/','/fill'):
                 return self.output(200,(ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
-            asset={'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/workbench.css':('workbench.css','text/css; charset=utf-8')}.get(path)
+            asset={'/knowledge_workbench.js':('knowledge_workbench.js','text/javascript; charset=utf-8'),'/run_workbench.js':('run_workbench.js','text/javascript; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/workbench.css':('workbench.css','text/css; charset=utf-8')}.get(path)
             if asset: return self.output(200,(ROOT/asset[0]).read_bytes(),asset[1])
             self.output(404,{'error':'不存在'})
         def do_POST(self):
@@ -356,6 +365,14 @@ def serve(service, port, keys):
                 if p in ('/forms/read','/forms/submit'):
                     op={'/forms/read':'form','/forms/submit':'feedback'}[p]
                     actor='public'
+                elif p.startswith('/api/pilot/'):
+                    credential=self.headers.get('Authorization','')
+                    if not credential.startswith('Bearer '):return self.output(401,{'error':'需要项目员工凭证'})
+                    return self.output(200,pilot_staff.act(service,credential[7:],p[len('/api/pilot/'):],body,key,clean,Reject))
+                elif p=='/api/v1/kb_search':
+                    credential=self.headers.get('Authorization','')
+                    if not credential.startswith('Bearer '):return self.output(401,{'error':'需要项目知识读取令牌'})
+                    return self.output(200,knowledge.capability_search(service,credential[7:],body,clean,Reject))
                 elif p.startswith('/api/v1/'):
                     op=p[len('/api/v1/'):]
                     auth=self.headers.get('Authorization','')
