@@ -87,7 +87,7 @@ class PilotTest(unittest.TestCase):
         grant, token = issue(self.conn, "alice", self.scope, self.resolve)
         self.conn.commit()
         app = guest_app(self.connect, self.resolve, lambda *_: [{"id":"q1","title":"<script>"}],
-                        lambda db, scope, answers: db.execute("INSERT INTO responses VALUES (?)", (answers["q1"],)))
+                        lambda db, scope, answers, nonce: db.execute("INSERT INTO responses VALUES (?)", (answers["q1"],)))
         def request(path, method="GET", body=b""):
             env = {}
             setup_testing_defaults(env)
@@ -100,7 +100,7 @@ class PilotTest(unittest.TestCase):
         self.assertIn(b"&lt;script&gt;", request(path)[1])
         self.assertEqual(request("/admin")[0], "404 Not Found")
         self.assertEqual(request(path,"POST",b"other=bad")[0], "400 Bad Request")
-        self.assertEqual(request(path,"POST",b"q1=good")[0], "200 OK")
+        self.assertEqual(request(path,"POST",b"q1=good&_echo_nonce=abcdefghijklmnopqrstuv")[0], "200 OK")
         self.assertEqual(self.conn.execute("SELECT body FROM responses").fetchall(), [("good",)])
         revoke(self.conn, "alice", "p", grant)
         self.conn.commit()

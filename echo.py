@@ -286,8 +286,8 @@ class Service:
         elif op=='search':
             scope=clean(f['scope'],120); q=f.get('q','')
             if not isinstance(q,str) or len(q)>300: raise Reject('检索词过长')
-            # No patches, notes, evidence text, or candidate rules are ever indexed here.
-            rows=self.all(d,"SELECT id,scope,trigger_text,action,metric,counterexample FROM rule WHERE state='published' AND scope=? ORDER BY rowid DESC",scope)
+            # Ungoverned legacy rules only. Governed rules are project-scoped and enter only the new search.
+            rows=self.all(d,"SELECT r.id,r.scope,r.trigger_text,r.action,r.metric,r.counterexample FROM rule r WHERE r.state='published' AND r.scope=? AND NOT EXISTS (SELECT 1 FROM kb_head h WHERE h.rule_id=r.id) ORDER BY r.rowid DESC",scope)
             items=[]
             for row in rows:
                 try: self.eligible(d,row['id'])

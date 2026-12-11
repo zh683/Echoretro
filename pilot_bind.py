@@ -18,7 +18,7 @@ def resolve_form(conn, run_id, form_id, audience):
 
 
 def bindings(service, Reject):
-    def call(conn, scope, op, answers=None):
+    def call(conn, scope, op, answers=None, nonce=None):
         project, run, form, audience = scope
         row = _locked_invitation(conn, run, form, audience)
         if not row or row[0] != project:
@@ -28,6 +28,7 @@ def bindings(service, Reject):
             if answers is not None:
                 spec = service.run(conn, "form", "public", fields)
                 fields.update(answers=answers, survey_version=spec["survey_version"])
+                if nonce is not None:fields["nonce"]=nonce
             return service.run(conn, op, "public", fields)
         except Reject as exc:
             raise ValueError("答案无效") from exc
@@ -35,7 +36,7 @@ def bindings(service, Reject):
     def read_form(conn, scope):
         return call(conn, scope, "form")["questions"]
 
-    def submit(conn, scope, answers):
-        return call(conn, scope, "feedback", answers)
+    def submit(conn, scope, answers, nonce=None):
+        return call(conn, scope, "feedback", answers, nonce)
 
     return read_form, submit

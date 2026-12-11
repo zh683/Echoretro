@@ -172,7 +172,7 @@ async function home(){
   searchBox(app);
 }
 function searchBox(parent){
-  const s=add(parent,el('section')).lastChild;title(s,'知识库 · 仅正式规则','局部补丁、反馈原文、候选和撤回规则不会进入结果。');
+  const s=add(parent,el('section')).lastChild;title(s,'知识库 · 仅正式规则','仅此处的旧版规则检索。已纳入项目治理的规则，请通过经验引用卡或项目只读 MCP 查阅。');
   const scope=field(s,'精确适用范围','input','','例如：会员夜'),q=field(s,'可选关键词');
   const hits=el('div');
   button(s,'检索已发布规则',async()=>{const r=await api('search',{scope:scope.value,q:q.value});hits.replaceChildren();if(!r.items.length)add(hits,el('p','没有符合条件的正式规则。'));for(const x of r.items)add(hits,el('h3',x.trigger_text),el('p',x.action),el('p','验证：'+x.metric),el('p','不适用：'+x.counterexample));});

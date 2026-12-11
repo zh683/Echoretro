@@ -95,15 +95,22 @@ try:
         visitor.get_by_text('在青禾书店签到时',exact=False).wait_for(state='visible')
         visitor.get_by_role('combobox').first.select_option('o4')
         visitor.get_by_text('在青禾书店签到时',exact=False).wait_for(state='hidden')
+        attempt=visitor.locator('input[name=_echo_nonce]').input_value()
         visitor.get_by_role('textbox').fill('来自虚构访客的实录')
         visitor.get_by_role('button',name='提交反馈').click()
         visitor.get_by_role('heading',name='反馈已收到').wait_for()
         direct=t.c('dashboard',id=activity)
-        assert any(f['text']=='来自虚构访客的实录' for f in direct['feedback'])
+        assert sum(f['text']=='来自虚构访客的实录' for f in direct['feedback'])==1
+        # Replay the very same normal form submission to simulate a dropped confirmation.
+        response=visitor.request.post(gu,form={'p1':'o4','p5':'来自虚构访客的实录','_echo_nonce':attempt})
+        assert response.ok
+        assert len(t.c('dashboard',id=activity)['feedback'])==len(direct['feedback'])
+        denied=visitor.request.post(gu,form={'p1':'o4','p5':'更改后的答案','_echo_nonce':attempt})
+        assert denied.status==400
         assert visitor.goto(f'http://127.0.0.1:{other_port}/api/v1/dashboard').status==404
         pilot_staff.act(t.s,staff,'guest_revoke',dict(run_id=ra,grant_id=guest['grant_id']),key,clean,Reject)
         assert visitor.goto(gu).status==404
-        print('06 browser: four-type visitor surface, conditional branch, real answer and revocation',flush=True)
+        print('06 browser: four-type visitor surface, conditional branch, real answer, safe retry and revocation',flush=True)
         b.close()
     asyncio.run(check_mcp(port,scope_token,rid))
     t.c('kb_stop','reviewer',rule_id=rid,version=1,state='paused')

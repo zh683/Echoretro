@@ -1,7 +1,7 @@
 name: EchoRetro native Windows acceptance
 on:
   push:
-    branches: ['fix/approval-queue-feedback']
+    branches: ['fix/approval-queue-feedback', 'pilot/closed-loop-0.7']
   workflow_dispatch:
 permissions:
   contents: read

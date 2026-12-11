@@ -2,6 +2,8 @@
 from html import escape
 import base64
 import hashlib
+import re
+import secrets
 from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server, WSGIRequestHandler
 
@@ -41,7 +43,7 @@ def _field(field):
 
 def guest_app(connect, resolve_form, read_form, submit):
     """Callbacks share the transaction and must not commit.
-    read_form returns [{id, title}]; submit receives validated {question_id:text}.
+    read_form returns public questions; submit receives normalized answers and a per-grant retry ID.
     """
     def app(env, start):
         method = env.get("REQUEST_METHOD")
@@ -74,15 +76,20 @@ def guest_app(connect, resolve_form, read_form, submit):
                         raw = env["wsgi.input"].read(length).decode("utf-8")
                         values = parse_qs(raw, keep_blank_values=True, strict_parsing=True,
                                           errors="strict", max_num_fields=100)
+                        attempt=values.pop("_echo_nonce",[])
+                        if len(attempt)!=1 or not re.fullmatch(r"[A-Za-z0-9_-]{22}",attempt[0]):
+                            return finish("400 Bad Request", "请重新打开问卷再提交")
+                        nonce="g_"+hashlib.sha256(token.encode("ascii")).hexdigest()[:24]+"_"+attempt[0]
                         kinds = {f["id"]: f.get("type", "text") for f in fields}
                         if not values or not values.keys() <= kinds.keys() or any(
                             (len(v) != 1 and kinds[k] != "multiple") or any(len(x) > 1200 for x in v)
                             for k, v in values.items()
                         ):
                             return finish("400 Bad Request", "请检查填写内容")
-                        submit(conn, scope, {k: v if kinds[k] == "multiple" else v[0] for k, v in values.items()})
+                        submit(conn, scope, {k: v if kinds[k] == "multiple" else v[0] for k, v in values.items()}, nonce)
                     else:
-                        labels = "".join(_field(f) for f in fields)
+                        hidden = '<input type="hidden" name="_echo_nonce" value="' + secrets.token_urlsafe(16) + '">'
+                        labels = hidden + "".join(_field(f) for f in fields)
             finally:
                 conn.close()
             if method == "POST":

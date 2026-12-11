@@ -119,13 +119,16 @@ class Roadmap(unittest.TestCase):
         rid=self.rule([a,b])
         patch_id=self.c('patch',anchor=a,text='只修本场')['id']
         with self.assertRaises(Reject):self.c('kb_snapshot','reviewer',rule_id=patch_id,review_due=int(time.time())+3600)
+        self.assertIn(rid,[x['id'] for x in self.c('search','agent',scope='导览试点')['items']])
         k=self.c('kb_snapshot','reviewer',rule_id=rid,review_due=int(time.time())+3600)
         self.assertEqual(k['version'],1)
+        self.assertNotIn(rid,[x['id'] for x in self.c('search','agent',scope='导览试点')['items']])
         self.assertEqual(self.c('kb_rules',project='西区',scope='导览试点')['items'],[])
         token=self.c('kb_key_issue','reviewer',project='东区')['token']
         self.assertEqual(knowledge.capability_search(self.s,token,{'scope':'导览试点'},clean,Reject)['items'][0]['rule_id'],rid)
         with self.assertRaises(Reject):knowledge.capability_search(self.s,token,{'scope':'导览试点','project':'西区'},clean,Reject)
         self.c('kb_stop','reviewer',rule_id=rid,version=1,state='paused')
+        self.assertNotIn(rid,[x['id'] for x in self.c('search','agent',scope='导览试点')['items']])
         self.assertEqual(knowledge.capability_search(self.s,token,{'scope':'导览试点'},clean,Reject)['items'],[])
         k=self.c('kb_snapshot','reviewer',rule_id=rid,version=1,review_due=int(time.time())+3600)
         self.assertEqual(k['version'],2)
