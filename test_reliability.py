@@ -1,10 +1,7 @@
-import hashlib,json,os,subprocess,sys,tempfile,threading,unittest
-from contextlib import closing
+import tempfile,unittest
 from pathlib import Path
-from echo import Service,Reject,serve
-from urllib.request import urlopen
+from echo import Service,Reject
 from unittest.mock import patch
-import time,socket
 class Reliability(unittest.TestCase):
     def setUp(self):
         t=tempfile.TemporaryDirectory()

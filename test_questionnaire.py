@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from test_independent import TestRailSeparation as Base
 from echo import Service, Reject
 
@@ -45,7 +46,7 @@ class TestQuestionnaire(__import__('unittest').TestCase):
         self.assertIsNone(f['node']); self.assertEqual(f['suggested_nodes'],[])
     def test_upgrade_old_database_adds_templates_and_retains_text(self):
         x=self.event('旧场')
-        with sqlite3.connect(self.s.path) as d:
+        with closing(sqlite3.connect(self.s.path)) as d,d:
             d.execute('DROP TABLE form_spec')
             d.execute('DROP TABLE survey_response')
             d.execute("INSERT INTO feedback VALUES(?,?,?,?,?,?,?)",('old',x['id'],x['version'],'participant','shared','旧原话',1))

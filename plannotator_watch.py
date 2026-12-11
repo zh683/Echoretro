@@ -104,7 +104,12 @@ class PlannotatorWatch:
         relative=Path('history')/x['project']/x['slug']/f"{x['version']:03}.md"
         want=self.root/relative
         provided=Path(x['target'])
-        if not provided.is_absolute() or provided!=want:raise ValueError('path_mismatch')
+        if not provided.is_absolute():raise ValueError('path_mismatch')
+        if provided!=want:
+            # Windows can spell the same directory using an 8.3 alias (e.g. TEMP).
+            # Check its identity, but always open the computed, checked archive path below.
+            if os.name!='nt' or provided.resolve(strict=False)!=want:
+                raise ValueError('path_mismatch')
         for p in (self.root/'history',want.parent.parent,want.parent,want):
             if p.is_symlink() or p.resolve()!=p:raise ValueError('path_mismatch')
         with open_plain(want) as f:data=f.read(168001)

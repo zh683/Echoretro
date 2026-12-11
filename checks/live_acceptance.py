@@ -80,7 +80,9 @@ with tempfile.TemporaryDirectory(prefix='echo-accept-') as td:
         for role,qs in draft['draft']['surveys'].items():
             assert qs and all('上午' in q['quote'] and '下午' not in q['text'] and q['quote'] in PLAN for q in qs)
             print(role, [q['text'] for q in qs], flush=True)
-        assert draft['draft']['surveys']['participant'][0]['text']!=draft['draft']['surveys']['executor'][0]['text']
+        ptext=draft['draft']['surveys']['participant'][0]['text']
+        etext=draft['draft']['surveys']['executor'][0]['text']
+        assert ptext!=etext and any(w in etext for w in ('发放','发了','发出','核对','登记','记录','发给')), 'executor question does not cover their actual duty or records'
         pub=cli(api,'publish_survey',dict(**stamp,draft_id=draft['draft']['id']),rk)
         links=cli(api,'dashboard',{'id':pub['activity']},rk)['links']
         assert {x['role'] for x in links}=={'participant','executor'}

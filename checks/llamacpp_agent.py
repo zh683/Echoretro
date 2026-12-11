@@ -15,7 +15,7 @@ out_schema=schema(dict(nodes=seq(node,1,2),surveys=schema(dict(participant=seq(q
 instruction=raw.pop('instructions')+"""
 本轮简短验收：用一个节点、参与者和执行者各一道中文必答简答题（type=text，不用 options）。
 节点 ID 用 'n1'；两份问卷的 node 均引用 'n1'，题目 ID 'q1'。节点和两道题的 quote 都用同一句批准方案的完整原句。
-如果审批约束仅限上午，依据必须是上午原句，绝不问下午。两种角色的问题要有区别。
+如果审批约束仅限上午，依据必须是上午原句，绝不问下午。参与者只回答自己是否领取、遇到什么；执行者填写为别人发放的数量、是否有登记或如何核对记录；不要询问执行者自己有没有领取。
 pending 不一定有，若批准范围没有待确认就传 []。"""
 req=request.Request('http://127.0.0.1:18991/v1/chat/completions',
  data=json.dumps({'messages':[{'role':'system','content':instruction},{'role':'user','content':json.dumps(raw,ensure_ascii=False)}],

@@ -256,7 +256,7 @@ async function plans(){
   add(b,el('span','方案与问卷',{class:'eyebrow'}),el('h1','从完整方案起草问卷'),el('p','先审批方案，Agent 再起草；问卷通过第二次审批后才创建填写链接。'),msg);
   const status=add(b,el('div',null,{class:'status-box'})).lastChild;
   add(status,badge(bridge.active?'Plannotator 联动已开启':'Plannotator 联动未开启',bridge.active?'good':'muted'),el('span',bridge.active?'  只接收新批准的版本':'  用联动启动方式连接本地目录',{class:'hint'}));
-  if(bridge.counts.length){const labels={sent:'已送起草队列',pending:'待重试',blocked:'被校验拦截'};add(status,el('p',bridge.counts.map(x=>(labels[x.state]||x.state)+' '+x.count).join(' · '),{class:'hint'}));}
+  if(bridge.counts.length){const labels={sent:'已送起草队列',pending:'待重试',pending_note:'待重试（附注）',blocked:'被校验拦截'};add(status,el('p',bridge.counts.map(x=>(labels[x.state]||x.state)+' '+x.count).join(' · '),{class:'hint'}));}
   button(b,'返回工作台',home,'secondary');
   button(b,'刷新状态',plans,'secondary');
   if(mode==='editor'){
